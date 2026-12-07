@@ -1,0 +1,87 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>MR Auto Review DOM tests</title>
+<body>
+<pre id="test-result">RUNNING</pre>
+<script>
+  let messageListener;
+  const reviewClicks = [];
+  document.addEventListener('click', event => {
+    if (event.target.type === 'checkbox') reviewClicks.push(event.target.id);
+  });
+  window.chrome = {
+    runtime: {
+      onMessage: { addListener(listener) { messageListener = listener; } },
+    },
+    storage: {
+      sync: { get(defaults, callback) { callback(defaults); } },
+    },
+  };
+
+  function addFile(id, path, rapid, attributes = '', oldPath = path) {
+    const file = document.createElement(rapid ? 'diff-file' : 'div');
+    if (rapid) {
+      file.dataset.fileData = JSON.stringify({ old_path: oldPath, new_path: path });
+    } else {
+      file.className = 'diff-file';
+      file.dataset.path = path;
+    }
+    const reviewAttribute = rapid ? 'data-viewed-checkbox data-click="toggleViewed"'
+      : 'data-testid="fileReviewCheckbox"';
+    file.innerHTML = `<input id="${id}" type="checkbox" ${reviewAttribute} ${attributes}>`;
+    document.body.append(file);
+    return document.getElementById(id);
+  }
+
+  addFile('classic', 'docs/old.md', false);
+  addFile('rapid', 'docs/guide/guide.md', true);
+  addFile('deleted', null, true, '', 'docs/deleted.md');
+  addFile('renamed', 'docs/renamed.md', true, '', 'docs/old.txt');
+  addFile('renamed-away', 'docs/new.txt', true, '', 'docs/old.md');
+  addFile('unmatched', 'src/main.java', true);
+  addFile('checked', 'docs/checked.md', true, 'checked');
+  addFile('disabled', 'docs/disabled.md', true, 'disabled');
+  // Discussion snippets use the legacy class but have no file path or Viewed control.
+  document.body.insertAdjacentHTML('beforeend', '<div class="diff-file"></div>');
+</script>
+<script src="defaults.js"></script>
+<script src="content.js"></script>
+<script>
+  const waitForScan = () => new Promise(resolve => setTimeout(resolve, 300));
+  function assert(condition, message) {
+    if (!condition) throw new Error(message);
+  }
+
+  (async () => {
+    await waitForScan();
+    assert(reviewClicks.join(',') === 'classic,rapid,deleted,renamed',
+      `Automatic marking: unexpected clicks ${reviewClicks}`);
+    assert(document.getElementById('checked').checked, 'Already viewed file was unchecked');
+
+    const rapidCheckbox = document.getElementById('rapid');
+    rapidCheckbox.click();
+    reviewClicks.length = 0;
+    addFile('streamed', 'module/pom.xml', true);
+    await waitForScan();
+    assert(reviewClicks.join(',') === 'streamed', 'Streamed file was not marked exactly once');
+    assert(!rapidCheckbox.checked, 'Manual uncheck was overridden');
+
+    document.getElementById('disabled').disabled = false;
+    reviewClicks.length = 0;
+    const response = await new Promise(resolve => {
+      messageListener({ type: 'run' }, null, resolve);
+    });
+    assert(reviewClicks.join(',') === 'rapid,disabled', 'Manual run did not retry eligible files');
+    assert(response.n === 2, `Incorrect marked count: ${response.n}`);
+    assert(response.seen === 9, `Incorrect file count: ${response.seen}`);
+
+    reviewClicks.length = 0;
+    document.body.append(document.createElement('span'));
+    await waitForScan();
+    assert(reviewClicks.length === 0, 'Mutation caused duplicate marking');
+    document.getElementById('test-result').textContent = 'PASS: automatic, classic, rapid, deleted, renamed, skipped, streamed, manual uncheck, manual run, counts';
+  })().catch(error => {
+    document.getElementById('test-result').textContent = `FAIL: ${error.message}`;
+  });
+</script>
+</body>
